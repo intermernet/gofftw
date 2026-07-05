@@ -1,0 +1,95 @@
+# gofftw
+
+A pure Go FFT library modeled on [FFTW3](https://www.fftw.org/)'s
+planner/execute API. No cgo, no assembly, no dependencies outside the
+standard library — it compiles and runs identically on Windows, Linux, and
+macOS, on any architecture Go supports.
+
+> **Note:** this is an independent implementation of the classical FFT
+> algorithms (mixed-radix Cooley–Tukey, Bluestein's chirp-z) written from the
+> published literature. It is **not** a translation of FFTW's GPL source
+> code, which is why it can be MIT licensed. "FFTW" is used here only to
+> describe the API style and conventions.
+
+## Features
+
+- **Complex-to-complex 1-D transforms of any size** `n ≥ 1`.
+  Sizes factorable into {2, 3, 4, 5, …, 31} use iterative mixed-radix
+  Cooley–Tukey with hard-coded radix-2/3/4/5 kernels; sizes with larger prime
+  factors fall back to Bluestein's algorithm (still O(n log n)).
+- **Real-input transforms** (`R2CPlan`, `C2RPlan`) using the half-size
+  complex-packing trick for even n.
+- **Multi-dimensional transforms** (`PlanND`) via row–column decomposition,
+  automatically parallelized across `GOMAXPROCS` goroutines for large arrays.
+- **FFTW conventions:** `Forward` is the negative-exponent transform,
+  transforms are unnormalized (`Backward(Forward(x)) == n·x`,
+  `C2R(R2C(x)) == n·x`), and plans are created once and executed many times
+  with **zero allocation per execution**.
+
+## Usage
+
+```go
+import "github.com/intermernet/gofftw/fft"
+
+// One-shot convenience (allocates; IFFT is 1/n-normalized):
+y := fft.FFT(x)
+x2 := fft.IFFT(y) // x2 == x
+
+// Plan-based (fast path — reuse the plan, no allocation per call):
+p := fft.NewPlan(1024, fft.Forward)
+p.Execute(dst, src) // dst and src may be the same slice (in-place)
+
+// Real input: n reals -> n/2+1 complex (Hermitian half-spectrum)
+rp := fft.NewR2CPlan(n)
+rp.Execute(spectrum, samples)
+cp := fft.NewC2RPlan(n)
+cp.Execute(samples2, spectrum) // == n * samples
+
+// 2-D / N-D (row-major, last dimension contiguous):
+p2 := fft.NewPlan2(rows, cols, fft.Forward)
+p2.Execute(img, img)
+```
+
+A `Plan` is not safe for concurrent use; call `Clone()` to get an independent
+plan that shares the precomputed twiddle tables.
+
+## Design
+
+- **Planning** factors n (preferring radix 4), builds the mixed-radix
+  digit-reversal permutation and per-stage twiddle tables once.
+- **Execution** is a single gather pass followed by in-place iterative
+  decimation-in-time stages. Kernels are written so the Go compiler can
+  eliminate bounds checks in the inner loops.
+- **Bluestein** sizes precompute the chirp and the FFT of the convolution
+  kernel at plan time; execution is two power-of-two FFTs plus a pointwise
+  multiply.
+
+## Performance
+
+Pure Go, so no SIMD — expect roughly 2–4× slower than FFTW with vectorized
+codelets, but competitive with or faster than other pure-Go FFT packages.
+Representative numbers (i7-11370H, single-threaded 1-D, multi-threaded 2-D):
+
+| Transform            | Time      |
+|----------------------|-----------|
+| c2c 1024 (2¹⁰)       | ~8.4 µs   |
+| c2c 4096             | ~40 µs    |
+| c2c 1000 (2³·5³)     | ~12 µs    |
+| c2c 1021 (prime)     | ~48 µs    |
+| r2c 1024             | ~7.8 µs   |
+| 2-D 512×512          | ~1.7 ms   |
+
+Run `go test ./fft/ -bench .` to measure on your machine.
+
+## Differences from FFTW
+
+- No runtime measurement planner ("wisdom") — planning is heuristic and fast.
+- No SIMD codelets (pure Go).
+- Transform types: c2c (1-D and N-D), r2c/c2r (1-D). FFTW's r2r transforms
+  (DCT/DST), guru interface, and distributed-memory transforms are not
+  implemented.
+- Double precision (`complex128`/`float64`) only.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
