@@ -60,9 +60,7 @@ func (b *bluestein) execute(dst, src []complex128) {
 		b.buf[k] = 0
 	}
 	b.fwd.Execute(b.buf2, b.buf)
-	for i := 0; i < m; i++ {
-		b.buf2[i] *= b.fb[i]
-	}
+	cmulv(b.buf2, b.buf2, b.fb)
 	b.inv.Execute(b.buf, b.buf2)
 	invM := 1 / float64(m)
 	for k := 0; k < n; k++ {
@@ -71,11 +69,13 @@ func (b *bluestein) execute(dst, src []complex128) {
 	}
 }
 
-// clone shares the immutable chirp and kernel tables (and the power-of-two
-// plans, which are stateless when executed out-of-place) but gets private
-// convolution buffers.
+// clone shares the immutable chirp and kernel tables but gets private
+// convolution buffers and sub-plans (large power-of-two plans use the
+// four-step path, which has per-plan mutable state).
 func (b *bluestein) clone() *bluestein {
 	c := *b
+	c.fwd = b.fwd.Clone()
+	c.inv = b.inv.Clone()
 	c.buf = make([]complex128, b.m)
 	c.buf2 = make([]complex128, b.m)
 	return &c

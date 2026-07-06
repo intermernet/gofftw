@@ -286,6 +286,59 @@ func Test2DLargeParallel(t *testing.T) {
 	}
 }
 
+// TestFourStepVsStandard checks the four-step path against the standard
+// mixed-radix path on the same data by toggling the size threshold.
+func TestFourStepVsStandard(t *testing.T) {
+	saved := fourStepMin
+	defer func() { fourStepMin = saved }()
+	rng := rand.New(rand.NewSource(13))
+	for _, n := range []int{1 << 13, 3 * 4096, 6250, 60000, 4 * 27 * 25 * 7} {
+		x := randComplex(n, rng)
+		fourStepMin = 1 << 30 // force standard path
+		want := make([]complex128, n)
+		NewPlan(n, Forward).Execute(want, x)
+		wantB := make([]complex128, n)
+		NewPlan(n, Backward).Execute(wantB, x)
+
+		fourStepMin = 256 // force four-step path (sub-plans stay standard)
+		got := make([]complex128, n)
+		p := NewPlan(n, Forward)
+		p.Execute(got, x)
+		if e := relErr(got, want); e > tol {
+			t.Errorf("n=%d four-step forward: relative error %g", n, e)
+		}
+		// Clone and in-place execution.
+		copy(got, x)
+		p.Clone().Execute(got, got)
+		if e := relErr(got, want); e > tol {
+			t.Errorf("n=%d four-step clone in-place: relative error %g", n, e)
+		}
+		NewPlan(n, Backward).Execute(got, x)
+		if e := relErr(got, wantB); e > tol {
+			t.Errorf("n=%d four-step backward: relative error %g", n, e)
+		}
+	}
+}
+
+// TestFourStepproduction exercises the real threshold with a large round
+// trip (also covers Bluestein-over-four-step for a large prime).
+func TestFourStepProduction(t *testing.T) {
+	rng := rand.New(rand.NewSource(14))
+	for _, n := range []int{1 << 17, 3 << 16, 131071 /* prime -> Bluestein */} {
+		x := randComplex(n, rng)
+		y := make([]complex128, n)
+		NewPlan(n, Forward).Execute(y, x)
+		NewPlan(n, Backward).Execute(y, y)
+		s := 1 / float64(n)
+		for i := range y {
+			y[i] = complex(real(y[i])*s, imag(y[i])*s)
+		}
+		if e := relErr(y, x); e > tol {
+			t.Errorf("n=%d large round trip: relative error %g", n, e)
+		}
+	}
+}
+
 func TestLinearity(t *testing.T) {
 	rng := rand.New(rand.NewSource(12))
 	n := 96

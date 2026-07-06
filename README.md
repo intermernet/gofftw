@@ -21,6 +21,18 @@ macOS, on any architecture Go supports.
   complex-packing trick for even n.
 - **Multi-dimensional transforms** (`PlanND`) via row–column decomposition,
   automatically parallelized across `GOMAXPROCS` goroutines for large arrays.
+- **Cache-friendly large transforms:** 1-D sizes ≥ 2¹⁷ use Bailey's
+  four-step algorithm — the transform is computed as an n₁×n₂ matrix
+  transform (blocked column FFTs fused with the twiddle multiply, contiguous
+  row FFTs, blocked transpose) so every pass works in cache-sized tiles, and
+  all passes run parallel across `GOMAXPROCS` goroutines.
+- **Experimental SIMD codelets** (amd64): built with Go 1.26+ and
+  `GOEXPERIMENT=simd`, the radix-2/3/4/5 kernels and pointwise complex
+  multiplies use AVX+FMA vector code via the experimental `simd/archsimd`
+  package, processing two `complex128` per 256-bit vector (~1.4–2× faster).
+  The scalar kernels remain the fallback at runtime on CPUs without AVX/FMA
+  and at build time everywhere else, so the package works unchanged on all
+  platforms. When `archsimd` becomes portable, the codelets extend naturally.
 - **FFTW conventions:** `Forward` is the negative-exponent transform,
   transforms are unnormalized (`Backward(Forward(x)) == n·x`,
   `C2R(R2C(x)) == n·x`), and plans are created once and executed many times
@@ -66,25 +78,29 @@ plan that shares the precomputed twiddle tables.
 
 ## Performance
 
-Pure Go, so no SIMD — expect roughly 2–4× slower than FFTW with vectorized
-codelets, but competitive with or faster than other pure-Go FFT packages.
-Representative numbers (i7-11370H, single-threaded 1-D, multi-threaded 2-D):
+Representative numbers on an i7-11370H (1-D sizes below 2¹⁷ are
+single-threaded; larger 1-D and 2-D transforms parallelize automatically):
 
-| Transform            | Time      |
-|----------------------|-----------|
-| c2c 1024 (2¹⁰)       | ~8.4 µs   |
-| c2c 4096             | ~40 µs    |
-| c2c 1000 (2³·5³)     | ~12 µs    |
-| c2c 1021 (prime)     | ~48 µs    |
-| r2c 1024             | ~7.8 µs   |
-| 2-D 512×512          | ~1.7 ms   |
+| Transform            | scalar    | GOEXPERIMENT=simd |
+|----------------------|-----------|-------------------|
+| c2c 1024 (2¹⁰)       | ~8.4 µs   | ~6.0 µs           |
+| c2c 65536            | ~1.0 ms   | ~0.65 ms          |
+| c2c 2²⁰ (four-step)  | ~10 ms    | ~8.5 ms           |
+| c2c 100000 (2⁵·5⁵)   | ~3.2 ms   | ~1.6 ms           |
+| c2c 1021 (prime)     | ~90 µs    | ~50 µs            |
+| 2-D 512×512          | ~1.7 ms   | —                 |
 
-Run `go test ./fft/ -bench .` to measure on your machine.
+Before the four-step path, c2c 2²⁰ took ~40 ms — the blocked matrix
+decomposition is a 4–5× win at large sizes. Run
+`go test ./fft/ -bench .` (optionally with `GOEXPERIMENT=simd` on amd64)
+to measure on your machine.
 
 ## Differences from FFTW
 
 - No runtime measurement planner ("wisdom") — planning is heuristic and fast.
-- No SIMD codelets (pure Go).
+- SIMD is opt-in and experimental (Go 1.26+, `GOEXPERIMENT=simd`, amd64
+  only until `archsimd` gains more architectures); default builds are pure
+  scalar Go.
 - Transform types: c2c (1-D and N-D), r2c/c2r (1-D). FFTW's r2r transforms
   (DCT/DST), guru interface, and distributed-memory transforms are not
   implemented.

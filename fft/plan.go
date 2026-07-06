@@ -11,8 +11,9 @@ type Plan struct {
 	dir     Direction
 	perm    []int32
 	stages  []stage
-	scratch []complex128 // used only when Execute is called in-place
+	scratch []complex128 // in-place staging; intermediate matrix for four-step
 	blue    *bluestein   // non-nil when n has a prime factor > maxRadix
+	four    *fourStep    // non-nil when n >= fourStepMin (cache-friendly path)
 }
 
 // stage is one pass of the iterative decimation-in-time algorithm: it
@@ -21,8 +22,9 @@ type Plan struct {
 type stage struct {
 	radix int
 	m     int
-	// tw[j*(radix-1)+q-1] = W^(j*q) with W = exp(dir*2*pi*i/(radix*m)),
-	// for j in [0,m), q in [1,radix).
+	// tw[(q-1)*m+j] = W^(j*q) with W = exp(dir*2*pi*i/(radix*m)), for j in
+	// [0,m), q in [1,radix). Planar layout (one contiguous plane per q) so
+	// SIMD kernels can load twiddles for adjacent j with one vector load.
 	tw []complex128
 	// wr[k] = exp(dir*2*pi*i*k/radix); used only by the generic butterfly.
 	wr []complex128
@@ -40,6 +42,11 @@ func NewPlan(n int, dir Direction) *Plan {
 		p.blue = newBluestein(n, dir)
 		return p
 	}
+	if n >= fourStepMin && len(factors) >= 2 {
+		p.four = newFourStep(n, factors, dir)
+		p.scratch = make([]complex128, n)
+		return p
+	}
 	p.perm = makePerm(n, factors)
 	sign := float64(dir)
 	m := 1
@@ -49,9 +56,10 @@ func NewPlan(n int, dir Direction) *Plan {
 		r := factors[i]
 		l := r * m
 		st := stage{radix: r, m: m, tw: make([]complex128, (r-1)*m)}
-		for j := 0; j < m; j++ {
-			for q := 1; q < r; q++ {
-				st.tw[j*(r-1)+q-1] = cis(sign * 2 * math.Pi * float64(j*q) / float64(l))
+		for q := 1; q < r; q++ {
+			plane := st.tw[(q-1)*m : q*m]
+			for j := 0; j < m; j++ {
+				plane[j] = cis(sign * 2 * math.Pi * float64(j*q) / float64(l))
 			}
 		}
 		if r > 5 {
@@ -106,6 +114,12 @@ func (p *Plan) Execute(dst, src []complex128) {
 		p.blue.execute(dst, src)
 		return
 	}
+	if p.four != nil {
+		// In-place is safe: src is only read in the column pass, dst only
+		// written in the final transpose.
+		p.four.execute(dst[:n], src[:n], p.scratch)
+		return
+	}
 	if &dst[0] == &src[0] {
 		copy(p.scratch, src[:n])
 		src = p.scratch
@@ -129,6 +143,9 @@ func (p *Plan) Clone() *Plan {
 	}
 	if p.blue != nil {
 		q.blue = p.blue.clone()
+	}
+	if p.four != nil {
+		q.four = p.four.clone()
 	}
 	return &q
 }

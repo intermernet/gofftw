@@ -6,16 +6,33 @@ package fft
 // carry the direction, sign is needed only for the hard-coded +/-i and
 // sin-constant terms inside the codelets.
 
+// Dispatch points overridden by the SIMD build (see simd_amd64.go). The
+// defaults are the scalar kernels below.
+var (
+	bf2v  = bf2
+	bf3v  = bf3
+	bf4v  = bf4
+	bf5v  = bf5
+	cmulv = cmulScalar
+)
+
+// cmulScalar computes dst[i] = a[i] * b[i]. dst may alias a or b.
+func cmulScalar(dst, a, b []complex128) {
+	for i := range dst {
+		dst[i] = a[i] * b[i]
+	}
+}
+
 func (st *stage) apply(x []complex128, n int, sign float64) {
 	switch st.radix {
 	case 2:
-		bf2(x, n, st.m, st.tw)
+		bf2v(x, n, st.m, st.tw)
 	case 3:
-		bf3(x, n, st.m, st.tw, sign)
+		bf3v(x, n, st.m, st.tw, sign)
 	case 4:
-		bf4(x, n, st.m, st.tw, sign)
+		bf4v(x, n, st.m, st.tw, sign)
 	case 5:
-		bf5(x, n, st.m, st.tw, sign)
+		bf5v(x, n, st.m, st.tw, sign)
 	default:
 		bfGeneric(x, n, st.m, st.radix, st.tw, st.wr)
 	}
@@ -52,11 +69,12 @@ func bf3(x []complex128, n, m int, tw []complex128, sign float64) {
 		x0 := x[b : b+m : b+m]
 		x1 := x[b+m : b+2*m : b+2*m]
 		x2 := x[b+2*m : b+3*m : b+3*m]
+		tw1 := tw[:m]
+		tw2 := tw[m : 2*m : 2*m]
 		for j := 0; j < m; j++ {
-			tj := tw[2*j : 2*j+2 : 2*j+2]
 			t0 := x0[j]
-			t1 := x1[j] * tj[0]
-			t2 := x2[j] * tj[1]
+			t1 := x1[j] * tw1[j]
+			t2 := x2[j] * tw2[j]
 			s := t1 + t2
 			d := t1 - t2
 			m1 := complex(real(t0)-0.5*real(s), imag(t0)-0.5*imag(s))
@@ -94,12 +112,14 @@ func bf4(x []complex128, n, m int, tw []complex128, sign float64) {
 		x1 := x[b+m : b+2*m : b+2*m]
 		x2 := x[b+2*m : b+3*m : b+3*m]
 		x3 := x[b+3*m : b+4*m : b+4*m]
+		tw1 := tw[:m]
+		tw2 := tw[m : 2*m : 2*m]
+		tw3 := tw[2*m : 3*m : 3*m]
 		for j := 0; j < m; j++ {
-			tj := tw[3*j : 3*j+3 : 3*j+3]
 			t0 := x0[j]
-			t1 := x1[j] * tj[0]
-			t2 := x2[j] * tj[1]
-			t3 := x3[j] * tj[2]
+			t1 := x1[j] * tw1[j]
+			t2 := x2[j] * tw2[j]
+			t3 := x3[j] * tw3[j]
 			a := t0 + t2
 			s := t0 - t2
 			c := t1 + t3
@@ -128,13 +148,16 @@ func bf5(x []complex128, n, m int, tw []complex128, sign float64) {
 		x2 := x[b+2*m : b+3*m : b+3*m]
 		x3 := x[b+3*m : b+4*m : b+4*m]
 		x4 := x[b+4*m : b+5*m : b+5*m]
+		tw1 := tw[:m]
+		tw2 := tw[m : 2*m : 2*m]
+		tw3 := tw[2*m : 3*m : 3*m]
+		tw4 := tw[3*m : 4*m : 4*m]
 		for j := 0; j < m; j++ {
-			tj := tw[4*j : 4*j+4 : 4*j+4]
 			t0 := x0[j]
-			t1 := x1[j] * tj[0]
-			t2 := x2[j] * tj[1]
-			t3 := x3[j] * tj[2]
-			t4 := x4[j] * tj[3]
+			t1 := x1[j] * tw1[j]
+			t2 := x2[j] * tw2[j]
+			t3 := x3[j] * tw3[j]
+			t4 := x4[j] * tw4[j]
 			a1 := t1 + t4
 			b1 := t1 - t4
 			a2 := t2 + t3
@@ -168,9 +191,8 @@ func bfGeneric(x []complex128, n, m, r int, tw, wr []complex128) {
 		blk := x[b : b+step]
 		for j := 0; j < m; j++ {
 			buf[0] = blk[j]
-			kt := j * (r - 1)
 			for q := 1; q < r; q++ {
-				buf[q] = blk[j+q*m] * tw[kt+q-1]
+				buf[q] = blk[j+q*m] * tw[(q-1)*m+j]
 			}
 			acc := buf[0]
 			for q := 1; q < r; q++ {

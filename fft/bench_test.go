@@ -19,10 +19,10 @@ func benchC2C(b *testing.B, n int) {
 }
 
 func BenchmarkC2C(b *testing.B) {
-	for _, n := range []int{64, 256, 1024, 4096, 65536, 1 << 20} {
+	for _, n := range []int{64, 256, 1024, 4096, 65536, 1 << 18, 1 << 20, 1 << 22} {
 		b.Run(fmt.Sprintf("pow2-%d", n), func(b *testing.B) { benchC2C(b, n) })
 	}
-	for _, n := range []int{1000, 1200, 2187, 100000} {
+	for _, n := range []int{1000, 1200, 2187, 100000, 300000} {
 		b.Run(fmt.Sprintf("mixed-%d", n), func(b *testing.B) { benchC2C(b, n) })
 	}
 	for _, n := range []int{1021, 10007} {
